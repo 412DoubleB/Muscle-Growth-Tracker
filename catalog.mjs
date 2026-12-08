@@ -333,6 +333,33 @@ const SHRUGS = [
   cues:['Raise the shoulders straight up through a comfortable range while keeping the head and neck neutral.','Pause briefly at the top, then lower slowly. Keep the elbows long and the trunk still.'],
   mistakes:['Rolling the shoulders or jutting the head forward.','Bending the elbows, bouncing with the knees or using a load that shortens the controlled range.']}));
 
+// Additive equipment-specific movements; existing exercise and photo identities
+// remain unchanged. Unreviewed images are never borrowed from other variants.
+const EQUIPMENT_ADDITIONS = [
+ {id:'high-to-low-cable-wood-chop',name:'High-to-Low Cable Wood Chop',aliases:['High-to-Low Cable Wood Chop','High to Low Cable Wood Chop','High-to-Low Cable Woodchop','High Cable Wood Chop'],
+  group:'Core',subgroup:'rotation',primary:'Internal and external obliques; rectus abdominis',secondary:'Hip and shoulder stabilizers; forearm grip',movement:'controlled_rotation',compound:false,muscleTags:['core','obliques'],
+  equipmentRequirements:[['Single Cable Column','Dual Cable / Functional Trainer','Cable Crossover'],['D-Handles']],range:'10-15',
+  loadNote:'Log the cable-stack resistance once and repetitions for each side. Do not double the stack weight.',
+  setup:['Set a single handle on a high pulley. Stand side-on with feet about shoulder-width apart and hold the handle with both hands.','Start with hands beside the shoulder nearest the pulley, arms comfortably extended and trunk braced. Choose a light, controllable load.'],
+  cues:['Guide the handle diagonally down across the body toward the opposite hip, allowing a small controlled hip and foot pivot.','Keep the arms long without locking the elbows, avoid forcing the lower back, and return slowly. Perform the same planned repetitions on each side.'],
+  mistakes:['Yanking the handle with the arms or twisting sharply through the lower back.','Using more weight than you can control or letting the stack pull you off balance.']},
+ {id:'cross-body-cable-triceps-extension',name:'Cross-Body Cable Triceps Extension',aliases:['Cross-Body Cable Triceps Extension','Cross Body Cable Extension','Cross-Body Cable Extension','Cross Body Triceps Cable Extension'],
+  group:'Triceps',subgroup:'triceps',primary:'Triceps brachii',secondary:'Shoulder and forearm stabilizers',movement:'elbow_extension',compound:false,muscleTags:['triceps'],
+  equipmentRequirements:[['Single Cable Column','Dual Cable / Functional Trainer','Cable Crossover'],['D-Handles']],range:'10-15',
+  loadNote:'Log the cable-stack resistance once and repetitions for each arm. This is the high-pulley cross-body variation, not an overhead extension.',
+  setup:['Attach a single handle to a high pulley and stand slightly side-on so the cable crosses in front of the torso.','Hold the handle with one hand, keep the wrist neutral, and place the upper arm comfortably across the front of the body with the elbow bent.'],
+  cues:['Keep the shoulder and upper arm still while extending the elbow diagonally down across the body through a comfortable range.','Avoid forcefully locking the elbow. Bend it slowly to return, then repeat for the other arm.'],
+  mistakes:['Turning the torso or swinging the shoulder to move the load.','Bending the wrist or letting the elbow drift instead of controlling elbow extension.']},
+ {id:'chest-supported-ez-bar-row',name:'Chest-Supported EZ-Bar Row',aliases:['Chest-Supported EZ-Bar Row','Chest Supported EZ Bar Row','Chest Supported EZ-Bar Row for Back','Incline Bench EZ-Bar Row'],
+  group:'Back',subgroup:'upper_back',primary:'Latissimus dorsi; rhomboids; middle trapezius',secondary:'Posterior deltoids; biceps brachii; forearm grip',movement:'horizontal_pull',compound:true,muscleTags:['back','lats','upper_back'],
+  equipmentRequirements:[['EZ Bar'],['Olympic Plates'],['Adjustable Bench']],range:'8-12',
+  loadNote:'Log the total EZ-bar load once, including both sides and the bar if that is your usual total. Use matching plates on both sides.',
+  setup:['Set an incline bench to about 30–45 degrees and load both ends of an EZ bar evenly. Position the bench so the bar and plates have clearance.','Lie chest-down with feet securely planted. Hold the angled grips with a comfortable shoulder-width grip and let the arms hang beneath the shoulders.'],
+  cues:['Keep the chest against the pad and row the bar toward the lower ribs by driving the elbows back.','Keep the wrists aligned with the angled grips. Lower under control to straight arms without bouncing or colliding with the bench.'],
+  mistakes:['Lifting the chest off the pad, shrugging or swinging the bar.','Using a bench setup that blocks the bar or plates, or curling with the wrists instead of rowing with the back.']}
+].map(e=>({...e,newFamily:'equipment-additions',equipment:e.equipmentRequirements,equipmentLabel:e.equipmentRequirements.map(clause=>clause.join(' or ')).join(' + '),
+ loadMode:'total',sets:3,repUnit:'reps',purpose:'strength',programmingTier:'standard',floorRequired:false,trainingGroups:[e.group.toLowerCase()],defaultExcluded:false,independentGuide:true,mediaNeedsVariantReview:true}));
+
 function anatomy(name, fallbackGroup) {
   const n = normalizeExerciseName(name);
   const m = (group, subgroup, primary, secondary, movement, compound, muscleTags) =>
@@ -538,5 +565,5 @@ export function buildCatalog(legacyMasters = [], legacyPlan = []) {
         : [info.group.toLowerCase().replace(/ /g,'_')]
     };
   });
-  return [...appendAccessibleExercises(original),...structuredClone(SHRUGS)].sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return [...appendAccessibleExercises(original),...structuredClone(SHRUGS),...structuredClone(EQUIPMENT_ADDITIONS)].sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
