@@ -16,7 +16,7 @@ export class LiveServices{
  }
  async request(route,{method='GET',body,signal}={}){
   if(!this.enabled)throw Error('AI gym search is not connected yet. Manual gym setup remains available.');
-  if(!['join','status','research','research-status','coach-status','coach-report'].includes(route))throw Error('Invalid MENEI service route.');
+  if(!['join','status','research','research-status','coach-status','coach-report','restaurant-meals'].includes(route))throw Error('Invalid MENEI service route.');
   const cloud=this.cloud,context=cloud.accountContext();
   if(cloud.config?.url!==LIVE_AUTH_URL||!context.userId)throw Error('Sign in to your MENEI account in Settings first.');
   await cloud.refresh();cloud.requireCurrentAccount(context);
@@ -27,6 +27,7 @@ export class LiveServices{
  // tester or spends a gym-search attempt. The same account guards apply.
  async coachStatus({signal}={}){return this.request('coach-status',{signal})}
  async coachReport(body,{signal}={}){return this.request('coach-report',{method:'POST',body,signal})}
+ async restaurantMeals(query,{signal}={}){return this.request('restaurant-meals',{method:'POST',body:query,signal})}
  async research(query,{signal}={}){
   // Admission and research must remain in the very same account context.
   const context=this.cloud.accountContext(),join=await this.request('join',{method:'POST',body:{},signal});

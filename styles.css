@@ -83,3 +83,5 @@ dialog .progressPanel>.row:first-child{padding-right:42px;align-items:flex-start
 @keyframes meneiWreathCloseRight{0%,42%{transform:translateX(var(--wreath-spread))}76%,100%{transform:translateX(0)}}
 @media(max-width:560px){.dailyMotivation{padding:14px 16px}.openingContent{padding:14px 16px;gap:8px}.openingIdentity{height:66px}.openingAthlete{width:clamp(80px,calc((100vh - 330px)*.53057),199px);width:clamp(80px,calc((100dvh - 330px)*.53057),199px)}}
 @media(prefers-reduced-motion:reduce){.openingScene.playing,.playing .openingWord,.playing .openingEmblem,.playing .openingWreath{animation:none}.openingWord{opacity:0}.openingEmblem{opacity:1}.openingWreath{transform:none}}
+
+#restaurantMealResults .card{margin:12px 0}
