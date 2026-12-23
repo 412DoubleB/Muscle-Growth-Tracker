@@ -94,7 +94,8 @@ export function restaurantBuild(main, selections = {}, extras = []) {
     const chosenId = selections[group.id] ?? group.defaultChoice ?? '';
     const choice = group.choices.find(item => item.id === chosenId);
     if (!choice) {
-      if (group.required || chosenId && chosenId !== 'none') incomplete = true;
+      if (group.required || chosenId && chosenId !== 'none' || !main.asBuilt && group.defaultChoice) incomplete = true;
+      if (main.asBuilt && !group.required && group.defaultChoice) changes.push('Skip '+group.name.toLowerCase());
       continue;
     }
     if (!main.asBuilt) {
@@ -158,13 +159,20 @@ export function scoreRestaurantBuild(order, context) {
   ];
   if (seen) rationale.push('Recent repeats slightly lower this score');
   if (order.estimated) rationale.push('Score uses estimated nutrition');
-  for (const change of order.changes) {
-    const baseline = restaurantBuild(order.main);
-    if (!baseline.complete) break;
-    const protein = Math.round(order.totals.protein - baseline.totals.protein);
-    const calories = Math.round(order.totals.calories - baseline.totals.calories);
-    if (protein > 0 && budget.protein > baseline.totals.protein) rationale.push(change + ' adds ' + protein + ' g protein');
-    else if (calories < 0 && baseline.totals.calories > budget.calories) rationale.push(change + ' makes room for ' + Math.abs(calories) + ' kcal');
+  if (order.main.asBuilt) for (const group of order.main.groups) {
+    const selected = order.selections[group.id] ?? group.defaultChoice;
+    if (selected === group.defaultChoice || group.required && group.defaultChoice===null) continue;
+    const original = group.choices.find(choice=>choice.id===group.defaultChoice);
+    const chosen = group.choices.find(choice=>choice.id===selected);
+    const difference = nutrient => {
+      const before=original ? original[nutrient] : 0, after=chosen ? chosen[nutrient] : 0;
+      return Number.isFinite(before)&&Number.isFinite(after)?Math.round((after-before)*10)/10:null;
+    };
+    const label = chosen?.name || 'Skipping '+group.name.toLowerCase();
+    const protein=difference('protein'),calories=difference('calories'),sodium=difference('sodium');
+    if (protein>=5) rationale.push(label+' adds '+protein+' g protein');
+    else if (calories<=-20) rationale.push(label+' frees '+Math.abs(calories)+' kcal');
+    else if (sodium<=-100) rationale.push(label+' uses '+Math.abs(sodium)+' mg less sodium than the default');
   }
   return {...order, remaining, score, labels, rationale};
 }

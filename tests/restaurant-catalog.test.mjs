@@ -84,3 +84,11 @@ test('a High protein preference guides scoring without requiring a restaurant di
  assert.equal(highProtein.score,Math.min(100,regular.score+3));
  assert.equal(scoreRestaurantBuild(order,{...context,preferences:{diet:'Vegan'}}).score,null);
 });
+
+test('each customization explanation uses only that option’s own nutrient change',()=>{
+ const menu=catalog();
+ const result=scoreRestaurantBuild(restaurantBuild(menu.items[0],{'0':'1','1':'1'}),context);
+ assert.ok(result.rationale.includes('Double grilled chicken adds 32 g protein'));
+ assert.ok(result.rationale.includes('Beans frees 80 kcal'));
+ assert.equal(result.rationale.some(line=>line.startsWith('Beans adds')),false);
+});
