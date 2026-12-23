@@ -668,8 +668,14 @@ function finderPlaces(form) {
  const empty=verified&&draft.places.length?'Turn off Verified menus only to see the nearby matches.':
   'No matching restaurants within this radius. Try a larger radius, another location, or Search menu by name.';
  $('finderPlaces').innerHTML=!draft.nearby ? '' : `<div class="finderPlaces">
-  <h3>${h(heading)}</h3>${matches.map(place=>`<button type="button" class="finderPlace" data-action="finder-place" data-index="${draft.places.indexOf(place)}">
-  <span><b>${h(place.name)}</b><br><small>${h(place.address)}${place.verifiedMenu?' · Verified menu':''}</small></span><span>${h(place.miles)} mi</span></button>`).join('') ||
+  <h3>${h(heading)}</h3>${matches.map(place=>`<button type="button" class="finderPlace" data-action="finder-place"
+  data-index="${draft.places.indexOf(place)}" aria-pressed="${draft.selectedPlace===place}">
+  <span><b>${h(place.name)}</b><br><small>${h(place.address)}${place.verifiedMenu?' · Verified menu':''}</small></span><span>${h(place.miles)} mi</span></button>
+  ${draft.selectedPlace===place&&!place.verifiedRestaurant?`
+   <div class="finderSummary finderSelection">
+    <label class="field">Restaurant name for menu search<input type="text" maxlength="100" value="${h(place.name)}"></label>
+    <button type="button" class="btn small" data-action="finder-selected-menu">Find meals for this restaurant</button>
+   </div>`:''}`).join('') ||
   `<p class="sub">${h(empty)}</p>`}
   <p class="finderAttribution">Google Maps</p></div>`;
 }
@@ -680,7 +686,7 @@ async function searchRestaurantMeals(form, request) {
  requireWorkspaceContext(draft?.context);
  if(draft.pending)throw Error('A restaurant search is already in progress.');
  const statusLine=$('restaurantSearchStatus');
- const buttons=[...form.querySelectorAll('button[value], [data-action="finder-gps"]')];
+ const buttons=[...form.querySelectorAll('button[value], [data-action="finder-gps"], [data-action="finder-selected-menu"]')];
  draft.pending=true;
  draft.menu=[];
  draft.custom=null;
@@ -688,6 +694,7 @@ async function searchRestaurantMeals(form, request) {
  $('restaurantMealResults').innerHTML='';
  if(request.action==='nearby'){
   draft.places=[];
+  draft.selectedPlace=null;
   draft.nearby=false;
   finderPlaces(form);
  }
@@ -708,10 +715,10 @@ async function searchRestaurantMeals(form, request) {
   }else{
    draft.menu=sourcedMenuItems(result?.items);
    draft.custom=null;
-   draft.restaurant=request.restaurant;
+   draft.restaurant=result?.restaurant||request.restaurant;
    finderOrders(form);
    statusLine.textContent=draft.orders.length?'':request.verifiedOnly?
-    'No verified menu is available for this restaurant in the pilot.':'This menu did not provide enough information for a meal recommendation.';
+    'No verified menu is available. Turn off Verified menus only to check its published menu.':'The restaurant was found, but its published menu did not have enough detail to recommend an order.';
   }
  }catch(error){
   if(form.isConnected&&$('modal').open)statusLine.textContent=error.message;
@@ -721,12 +728,12 @@ async function searchRestaurantMeals(form, request) {
  }
 }
 
-function finderMenuRequest(form, restaurant, fromNearby=false) {
+function finderMenuRequest(form, restaurant, fromNearby=false, selectedPlace=false) {
  if(!restaurant)throw Error('Enter a restaurant name first.');
  const location=form.elements.location.value.trim();
  const market=fromNearby||!(/^[a-z .'-]+,\s*[a-z]{2}$/i.test(location))?'Pittsburgh, PA':location.slice(0,100);
  return searchRestaurantMeals(form,{action:'menu',restaurant,location:market||'Pittsburgh, PA',
-  verifiedOnly:form.elements.verifiedOnly.checked});
+  verifiedOnly:form.elements.verifiedOnly.checked,...(selectedPlace?{selectedPlace}: {})});
 }
 
 function finderNearbyRequest(form, center=null) {
@@ -751,13 +758,20 @@ async function finderAction(button) {
  }
  if(action==='finder-place'){
   const place=draft.places[+button.dataset.index];
-  if(place?.verifiedRestaurant)return finderMenuRequest(form,place.verifiedRestaurant,true);
-  if(place&&draft.searchedName)return finderMenuRequest(form,draft.searchedName,true);
-  if(place){
-   $('restaurantSearchStatus').textContent='Enter the restaurant name and choose Search menu by name.';
-   form.elements.restaurant.focus();
-  }
+  if(!place||draft.pending)return;
+  draft.selectedPlace=place;
+  finderPlaces(form);
+  if(place.verifiedRestaurant)return finderMenuRequest(form,place.verifiedRestaurant,true);
+  draft.menu=[];
+  draft.orders=[];
+  $('restaurantMealResults').innerHTML='';
+  $('restaurantSearchStatus').textContent='';
+  form.querySelector('.finderSelection input')?.focus();
   return;
+ }
+ if(action==='finder-selected-menu'){
+  const restaurant=button.closest('.finderSelection').querySelector('input').value.trim();
+  return finderMenuRequest(form,restaurant,true,true);
  }
  const card=button.closest('.finderOrder'),order=draft.orders[+card.dataset.index];
  if(!order)return;
@@ -950,7 +964,7 @@ async function action(b){if(b.dataset.action?.startsWith('beta-'))return betaEnt
     `<li><b>${h(item.name)}</b> · ${h(item.serving)} · ${h(finderEvidence(item))}<div class="sub">${item.calories} kcal · ${item.protein} g protein · ${item.carbs} g carbs · ${item.fat} g fat</div></li>`).join('')}</ul>`);
   break;
  }
- case'finder-gps':case'finder-place':case'finder-log':case'finder-customize':await finderAction(b);break;
+ case'finder-gps':case'finder-place':case'finder-selected-menu':case'finder-log':case'finder-customize':await finderAction(b);break;
  case'nutrition-tab':nutritionTab=b.dataset.tab;view='nutrition';draw();break;
  case'meal-generator':{const result=N.previewMealPlan(state,{start:selectedDate,days:7});pendingMeals=result;openModal(`<h2>Your 7-day meal plan</h2><p class="sub">Existing meals are preserved. Targets: ${state.nutrition.calories} kcal · ${state.nutrition.protein}g protein.</p>${Object.values(result.meals).map(d=>`<div class="listItem"><div><b>${d.date}</b><div class="sub">${d.items.map(m=>`${h(m.recipeSnapshot.name)} (${m.servings})`).join('<br>')}</div></div>`).join('')}${result.warnings.length?`<div class="callout">${result.warnings.map(h).join('<br>')}</div>`:''}<div class="modalButtons">${button('Save meal plan','apply-meals',Object.keys(result.meals).length?'':'disabled','primary')}</div>`);break}
  case'apply-meals':{if(!pendingMeals||!$('modal').open||!Object.keys(pendingMeals.meals).length)break;const meals=N.applyMealPlan(state,pendingMeals),before=C.clone(state);store.snapshot();try{state.meals=meals;save({render:true})}catch(error){state=before;throw error}pendingMeals=null;closeModal();view='nutrition';draw();notify('Meal plan saved.');break}
