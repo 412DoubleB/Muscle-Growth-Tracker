@@ -533,7 +533,7 @@ const finderMessages = {
  PILOT_AREA_ONLY:'This pilot covers the Pittsburgh area. Try a Pittsburgh address or ZIP code.',
  LOCATION_NOT_FOUND:'Location not found. Try a Pittsburgh ZIP code or street address.',
  NEARBY_PROVIDER_FAILED:'Google Maps could not finish the search. Check the API setup or search by restaurant name.',
- NEARBY_LIMIT:'Wait five seconds between nearby searches. The pilot allows 15 per day.',
+ NEARBY_LIMIT:'Wait five seconds between nearby searches.',
  RESTAURANT_OWNER_REQUIRED:'The Pittsburgh pilot is enabled for the owner account.',
  RESTAURANT_LIMIT:'Wait one minute between AI menu searches. The pilot allows five per day.',
  RESTAURANT_DISABLED:'Live menu research is unavailable.',
@@ -705,7 +705,13 @@ async function searchRestaurantMeals(form, request) {
   const result=await response.json().catch(()=>null);
   if(!form.isConnected||!$('modal').open)return;
   requireWorkspaceContext(draft.context);
-  if(!response.ok)throw Error(finderMessages[result?.error]||(response.status===401?'Sign in again to search.':'Search could not finish. Try again.'));
+  if(!response.ok){
+   if(result?.error==='NEARBY_DAILY_LIMIT'){
+    const reset=Number.isFinite(result.resetAt)?new Date(result.resetAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):'the daily reset';
+    throw Error(`Daily nearby search limit reached. Try after ${reset} or use Search menu by name.`);
+   }
+   throw Error(finderMessages[result?.error]||(response.status===401?'Sign in again to search.':'Search could not finish. Try again.'));
+  }
   if(request.action==='nearby'){
    draft.places=Array.isArray(result?.places)?result.places:[];
    draft.nearby=true;
