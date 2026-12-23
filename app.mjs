@@ -537,6 +537,9 @@ const finderMessages = {
  RESTAURANT_OWNER_REQUIRED:'The Pittsburgh pilot is enabled for the owner account.',
  RESTAURANT_LIMIT:'Wait one minute between AI menu searches. The pilot allows five per day.',
  RESTAURANT_DISABLED:'Live menu research is unavailable.',
+ RESTAURANT_PROVIDER_LIMIT:'The menu provider is rate-limiting live lookups. Try again later or choose a restaurant with a Verified menu.',
+ RESTAURANT_PROVIDER_QUOTA:'Live menu research has reached its provider quota. Verified menus are still available.',
+ RESTAURANT_RESEARCH_FAILED:'The live menu lookup failed. Try again or select a restaurant with a Verified menu.',
 };
 
 function finderContext(date, mealsLeft) {
