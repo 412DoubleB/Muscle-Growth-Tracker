@@ -2,8 +2,7 @@ import {EXERCISE_VARIATIONS,variationSettings,variationReviewWeeks} from './exer
 import * as P from './progress.mjs?v=8.2.0';
 import {WorkoutCoachReview} from './workout-coach-ui.mjs?v=8.2.0';
 import {LiveServices,LIVE_AUTH_URL} from './live-services.mjs?v=8.2.0';
-import {restaurantMealBudget,rankRestaurantMeals} from './restaurant-meals.mjs?v=8.2.0';
-let restaurantSearchPending=false;
+import {restaurantMealBudget,rankRestaurantMeals,restaurantOrder,restaurantMealSnapshot,restaurantMealPhoto,sourcedMenuItems} from './restaurant-meals.mjs?v=8.2.0';
 import {WorkoutVoice,WORKOUT_VOICE_ENABLED} from './workout-voice.mjs?v=8.2.0';
 import * as C from './core.mjs?v=8.2.0';
 import {resolveLoadSetup,normalizeLoadSetup} from './equipment-loads.mjs?v=8.2.0';
@@ -526,56 +525,255 @@ function restaurantSearchAvailable() {
  return !localPreview&&!testCloudPreview&&runtimeConfig.restaurantSearchReady===true&&liveServices?.enabled===true&&cloud.config?.url===LIVE_AUTH_URL&&Boolean(cloud.session?.user?.id);
 }
 
+const finderMacros = [['protein','Protein','g'],['carbs','Carbs','g'],['fat','Fat','g'],['calories','Calories','kcal']];
+const finderDrafts = new WeakMap();
+const finderSlots = ['Breakfast','Lunch','Dinner','Snack'];
+const finderMessages = {
+ RESTAURANT_NEARBY_DISABLED:'Nearby search needs the Google Maps key. You can still search by restaurant name.',
+ PILOT_AREA_ONLY:'This pilot covers the Pittsburgh area. Try a Pittsburgh address or ZIP code.',
+ LOCATION_NOT_FOUND:'Location not found. Try a Pittsburgh ZIP code or street address.',
+ NEARBY_PROVIDER_FAILED:'Google Maps could not finish the search. Check the API setup or search by restaurant name.',
+ NEARBY_LIMIT:'Wait five seconds between nearby searches. The pilot allows 15 per day.',
+ RESTAURANT_OWNER_REQUIRED:'The Pittsburgh pilot is enabled for the owner account.',
+ RESTAURANT_LIMIT:'Wait one minute between AI menu searches. The pilot allows five per day.',
+ RESTAURANT_DISABLED:'Live menu research is unavailable.',
+};
+
+function finderContext(date, mealsLeft) {
+ const day = C.dayFor(state,date);
+ const goal = N.targetsForDate(state,date);
+ const status = day.status==='completed'||day.status==='skipped'?day.status:day.pausedAt?'paused':'planned';
+ const workout = status!=='skipped'&&['strength','run'].includes(day.kind)?day.kind:'rest';
+ const eaten = N.dayMacros(state,date,true);
+ const remaining = restaurantMealBudget(goal,eaten,1);
+ const profile = state.profile;
+ const weightGoal = +profile.weight>0 && +profile.goalWeight>0 ? Math.sign(+profile.goalWeight - +profile.weight) : 0;
+ const focus = ['muscle','fat-loss','recomposition','maintain'].includes(goal.goal) ? goal.goal :
+  weightGoal<0?'fat-loss':weightGoal>0?'muscle':'maintain';
+ const workoutLabel = workout==='rest' ? (status==='skipped'?'Workout skipped · Recovery':'Recovery day') :
+  (day.name||day.title||(workout==='run'?'Run':'Strength workout'))+' · '+status;
+ return {workout,status,workoutLabel,focus,remaining,budget:restaurantMealBudget(goal,eaten,mealsLeft)};
+}
+
+function finderMacroTiles(values) {
+ return '<dl class="finderMacros">'+finderMacros.map(([key,label,unit])=>
+  `<div><dt>${label}</dt><dd>${values[key].toLocaleString()} <small>${unit}</small></dd></div>`).join('')+'</dl>';
+}
+
+function finderSummary(form) {
+ const context = finderContext(form.dataset.date,+form.elements.mealsLeft.value);
+ $('finderSummary').innerHTML=`<span class="sub">Workout · ${h(form.dataset.date)}</span><h3>${h(context.workoutLabel)}</h3>
+  <div class="finderDivider"></div><span class="sub">Remaining after meals logged as eaten</span>
+  ${finderMacroTiles(context.remaining)}`;
+ return context;
+}
+
+function finderOrderReason(order, context) {
+ const {totals} = order, {budget,remaining,workout,status,focus} = context;
+ const priority = workout==='run'?'carbs':'protein';
+ const focusText = workout==='run'?(status==='completed'?'After your run':'For your run'):
+  workout==='strength'?(status==='completed'?'After lifting':'For lifting'):
+  focus==='muscle'?'For your muscle-gain goal':focus==='recomposition'?'For your recomposition goal':'On a recovery day';
+ const kcalText = totals.calories>remaining.calories?`${Math.round(totals.calories-remaining.calories)} kcal over today’s remaining calories`:
+  totals.calories>budget.calories?`${Math.round(totals.calories-budget.calories)} kcal above your meal target`:
+  `${Math.round(remaining.calories-totals.calories)} kcal left for today`;
+ return `${focusText}, this gives you ${totals[priority]} g of ${priority} · ${kcalText}`;
+}
+
+function finderEvidence(item) {
+ return item.evidence==='verified'?'Verified restaurant nutrition':item.evidence==='estimate'?'AI estimate':'Restaurant data · AI extracted';
+}
+
+function finderCustomize(menu, order) {
+ const main=order.items[0];
+ const choices=(role)=>menu.filter(item=>item.role===role&&item.identity!==main.identity);
+ const itemIndex = item => item?menu.findIndex(candidate=>candidate.name===item.name&&candidate.serving===item.serving):-1;
+ const options = (items, selected) => items.map(item=>option(itemIndex(item),item.name+' · '+item.serving,itemIndex(selected))).join('');
+ const mains=menu.filter(item=>item.role==='main'||item.role==='protein');
+ const extras=order.items.slice(1);
+ const choose=(label,name,items,selected)=>items.length?
+  `<label>${label}<select name="${name}">${option('','None','')}${options(items,selected)}</select></label>`:'';
+ return `<details class="finderDetails"><summary>Customize order</summary><div class="finderFields">
+  <label>Main and serving<select name="main">${options(mains,main)}</select></label>
+  ${choose('Extra protein','protein',choices('protein'),extras.find(item=>item.role==='protein'))}
+  ${choose('Side','side',choices('side'),extras.filter(item=>item.role==='side')[0])}
+  ${choose('Second side','side2',choices('side'),extras.filter(item=>item.role==='side')[1])}
+  ${choose('Drink','drink',choices('drink'),extras.find(item=>item.role==='drink'))}
+  ${choose('Sauce on the side (counted in full)','sauce',choices('sauce'),extras.find(item=>item.role==='sauce'))}
+  </div><button type="button" data-action="finder-customize" class="btn small">Update order</button></details>`;
+}
+
+function finderOrders(form) {
+ const draft=finderDrafts.get(form),context=finderSummary(form), out=$('restaurantMealResults');
+ if(!draft.menu?.length){draft.orders=[];out.innerHTML='';return}
+ draft.orders=rankRestaurantMeals(draft.menu,context.budget,context.workout,context.focus);
+ if(draft.custom)draft.orders.unshift(restaurantOrder(draft.custom,context.budget,context.workout,context.focus));
+ if(!draft.orders.length){out.innerHTML='<p>No full meal could be built from the available items.</p>';return}
+ out.innerHTML=`<h3 class="finderHeading">Recommended meals</h3><p class="sub">Meal target · ${context.budget.calories} kcal · ${context.budget.protein} g protein · ${context.budget.carbs} g carbs · ${context.budget.fat} g fat</p>`+
+  draft.orders.map((order,index)=>{
+   const photo=restaurantMealPhoto(order);
+   const estimate=order.items.some(item=>item.evidence==='estimate');
+   return `<article class="finderOrder" data-index="${index}"><div class="finderOrderHead">
+    ${photo?`<figure><img src="./media/restaurant-pilot/${photo}.jpg" alt="" width="320" height="320" loading="lazy"><figcaption>Illustrative</figcaption></figure>`:''}
+    <div><p class="label">${h(draft.restaurant)}</p><h3>${h(order.items.map(item=>item.name).join(' + '))}</h3>
+    <p class="finderMatch"><b>${order.compatibility}/100</b> · ${h(finderOrderReason(order,context))}</p>
+    <p class="sub">${estimate?'~':''}${order.totals.calories} kcal · ${order.totals.protein} g protein · ${order.totals.carbs} g carbs · ${order.totals.fat} g fat${order.fiber===null?'':` · ${order.fiber} g fiber`}</p></div>
+   </div>
+   <details class="finderDetails"><summary>Order details and nutrition sources</summary><ul class="restaurantOrderItems">${order.items.map(item=>
+    `<li><b>${h(item.name)}</b> · ${h(item.serving)}${item.role==='sauce'?' · on the side':''}
+    <div class="sub">${item.calories} kcal · ${item.protein} g protein · ${item.carbs} g carbs · ${item.fat} g fat${item.fiber===null?'':` · ${item.fiber} g fiber`}</div>
+    <a href="${h(item.source)}" target="_blank" rel="noopener noreferrer">${finderEvidence(item)}</a>${item.assumption?`<div class="sub">${h(item.assumption)}</div>`:''}</li>`).join('')}</ul></details>
+   ${finderCustomize(draft.menu,order)}
+   <div class="row wrap finderActions">
+    <button type="button" class="btn primary small" data-action="finder-log" data-eaten="true">Log as eaten</button>
+    <button type="button" class="btn small" data-action="finder-log">Plan for later</button>
+   </div></article>`;
+  }).join('');
+}
+
 function restaurantSearchDialog() {
- const goal=N.targetsForDate(state,selectedDate);
- const message=runtimeConfig.restaurantSearchReady!==true||!liveServices?.enabled||localPreview||testCloudPreview?'Live menu search is awaiting setup.':!restaurantSearchAvailable()?'Sign in to your MENEI account in Settings to search.':navigator.onLine===false?'Reconnect to search current menus.':'';
- openModal(`<h2>Restaurant meal finder</h2><p class="sub">${h(selectedDate)} · ${h(goal.dayType)}. Uses your remaining calories and macros from meals marked eaten.</p>
+ const message=!restaurantSearchAvailable()?'Sign in to your MENEI account in Settings to search.':navigator.onLine===false?'Reconnect to search current menus.':'';
+ const disabled=message?'disabled':'';
+ openModal(`<div class="restaurantFinder"><h2>Smart Restaurant Finder</h2>
   <form id="restaurantMealForm" data-date="${h(selectedDate)}">
-   ${field('Restaurant or fast-food chain','restaurant','','text','required maxlength="100" placeholder="Restaurant name"')}
-   ${field('City or market (optional)','location','','text','maxlength="100" placeholder="City, state or country"')}
-   ${select('Meals still to eat today','mealsLeft',[[1,'1 meal'],[2,'2 meals'],[3,'3 meals'],[4,'4 meals']],1)}
+   <div id="finderSummary" class="finderSummary"></div>
+   <div class="finderFields">
+    ${field('Location','location','Pittsburgh, PA','text','maxlength="160" placeholder="City, ZIP code or street address"')}
+    ${select('Search radius','radius',[[1,'1 mile'],[3,'3 miles'],[5,'5 miles'],[10,'10 miles'],[15,'15 miles']],5)}
+    ${select('Restaurant type','type',[['restaurant','All restaurants'],['fast_food_restaurant','Fast food'],['american_restaurant','American'],['mexican_restaurant','Mexican'],['asian_restaurant','Asian'],['mediterranean_restaurant','Mediterranean'],['vegetarian_restaurant','Vegetarian']],'restaurant')}
+    ${field('Restaurant name (optional)','restaurant','','text','maxlength="100" placeholder="e.g. Chick-fil-A"')}
+    ${select('Meals left today','mealsLeft',[[1,'1 meal'],[2,'2 meals'],[3,'3 meals'],[4,'4 meals']],1)}
+    ${select('Log to','slot',finderSlots.map(slot=>[slot,slot]),'Lunch')}
+   </div>
+   <label class="finderCheck"><input type="checkbox" name="verifiedOnly"> Verified menus only</label>
    ${message?`<p class="sub" role="status">${h(message)}</p>`:''}
-   <button class="btn primary" ${message?'disabled':''}>Search live menus</button>
-   <div id="restaurantSearchStatus" class="sub" role="status"></div><div id="restaurantMealResults"></div>
-  </form>`);
+   <div class="row wrap finderActions">
+    <button value="nearby" class="btn primary" ${disabled}>Find nearby</button>
+    <button type="button" class="btn" data-action="finder-gps" ${disabled}>Use my location</button>
+    <button value="menu" class="btn" ${disabled}>Search by name</button>
+   </div>
+   <p id="restaurantSearchStatus" class="sub" role="status"></p><div id="finderPlaces"></div>
+   <div id="restaurantMealResults"></div>
+  </form></div>`);
+ const form=$('restaurantMealForm');
+ finderDrafts.set(form,{context:workspaceContext(),menu:[],orders:[],places:[],logged:new Set()});
+ finderSummary(form);
 }
 
-async function searchRestaurantMeals(form, input) {
+function finderPlaces(form) {
+ const draft=finderDrafts.get(form),filter=form.elements.restaurant.value.trim().toLowerCase();
+ const verified=form.elements.verifiedOnly.checked;
+ const matches=draft.places.filter(place=>(!verified||place.verifiedMenu)&&(!filter||place.name.toLowerCase().includes(filter)));
+ $('finderPlaces').innerHTML=!draft.nearby ? '' : `<div class="finderPlaces">
+  <h3>Nearby restaurants</h3>${matches.map(place=>`<button type="button" class="finderPlace" data-action="finder-place" data-index="${draft.places.indexOf(place)}">
+  <span><b>${h(place.name)}</b><br><small>${h(place.address)}${place.verifiedMenu?' · Verified menu':''}</small></span><span>${h(place.miles)} mi</span></button>`).join('') ||
+  '<p class="sub">No nearby restaurants match these filters. Try a larger radius or a different restaurant name.</p>'}
+  <p class="finderAttribution">Google Maps</p></div>`;
+}
+
+async function searchRestaurantMeals(form, request) {
  if(!restaurantSearchAvailable()||navigator.onLine===false)throw Error('Live restaurant search is unavailable.');
- if(restaurantSearchPending)throw Error('A restaurant search is already in progress.');
- const date=form.dataset.date,restaurant=input.restaurant.trim(),location=input.location.trim();
- if(!restaurant)throw Error('Enter a restaurant name.');
- const context=workspaceContext();
- const day=C.dayFor(state,date),workout=['strength','run'].includes(day.kind)?day.kind:'rest';
- const status=day.status==='completed'||day.status==='skipped'?day.status:day.pausedAt?'paused':'planned';
- const budget=restaurantMealBudget(N.targetsForDate(state,date),N.dayMacros(state,date,true),Number(input.mealsLeft));
- if(!budget.calories)throw Error('Your logged meals already cover the calorie target for this day.');
- const statusLine=$('restaurantSearchStatus'),results=$('restaurantMealResults'),submit=form.querySelector('button[type="submit"],button:not([type])');
- restaurantSearchPending=true;submit.disabled=true;
- statusLine.textContent='Finding published menus and nutrition…';results.innerHTML='';
+ const draft=finderDrafts.get(form);
+ requireWorkspaceContext(draft?.context);
+ if(draft.pending)throw Error('A restaurant search is already in progress.');
+ const statusLine=$('restaurantSearchStatus');
+ const buttons=[...form.querySelectorAll('button[value], [data-action="finder-gps"]')];
+ draft.pending=true;
+ buttons.forEach(button=>button.disabled=true);
+ statusLine.textContent=request.action==='nearby'?'Finding restaurants nearby…':'Checking the menu and building orders…';
  try {
-  const response=await liveServices.restaurantMeals({restaurant,location,workout,status,budget});
+  const response=await liveServices.restaurantMeals(request);
   const result=await response.json().catch(()=>null);
-  if(!response.ok){
-   const messages={RESTAURANT_OWNER_REQUIRED:'Live restaurant search is currently enabled for the owner account.',RESTAURANT_LIMIT:'Wait one minute between searches. The owner preview allows five searches per day.',INVALID_RESTAURANT_QUERY:'Check the restaurant name and the meal target, then try again.'};
-   throw Error(messages[result?.error]||(response.status===401?'Sign in again to search.':'Live menu research could not finish. Try again later.'));
-  }
   if(!form.isConnected||!$('modal').open)return;
-  requireWorkspaceContext(context);
-  const choices=rankRestaurantMeals(result?.items,budget,status==='skipped'?'rest':workout);
-  statusLine.textContent=choices.length?(Number.isSafeInteger(result.remaining)?'Menu choices found. '+result.remaining+' searches left today.':'Menu choices found.'):'No published items with complete macros were found. Try the restaurant’s city or market.';
-  results.innerHTML=choices.length?`<p class="sub">Meal target: ${budget.calories} kcal · ${budget.protein} g protein · ${budget.carbs} g carbs · ${budget.fat} g fat</p>
-    ${choices.map((item,index)=>`<article class="card compact"><h3>${index===0?'Closest match · ':''}${h(item.name)}</h3><p class="sub">${h(item.serving)}</p>
-     <p>${item.calories} kcal · ${item.protein} g protein · ${item.carbs} g carbs · ${item.fat} g fat</p>
-     <p class="sub">${Math.abs(item.calories-budget.calories)} kcal ${item.calories>budget.calories?'over':'under'} meal target · ${Math.abs(item.protein-budget.protein)} g protein ${item.protein<budget.protein?'short':'above target'}</p>
-     <a href="${h(item.source)}" target="_blank" rel="noopener noreferrer">Published nutrition</a></article>`).join('')}
-    <p class="tiny">Confirm the serving and location. For allergens, check directly with the restaurant.</p>`:'';
+  requireWorkspaceContext(draft.context);
+  if(!response.ok)throw Error(finderMessages[result?.error]||(response.status===401?'Sign in again to search.':'Search could not finish. Try again.'));
+  if(request.action==='nearby'){
+   draft.places=Array.isArray(result?.places)?result.places:[];
+   draft.nearby=true;
+   finderPlaces(form);
+   statusLine.textContent='Choose a restaurant to find a meal.';
+  }else{
+   draft.menu=sourcedMenuItems(result?.items);
+   draft.custom=null;
+   draft.restaurant=request.restaurant;
+   finderOrders(form);
+   statusLine.textContent=draft.orders.length?'':request.verifiedOnly?
+    'No verified menu is available for this restaurant in the pilot.':'This menu did not provide enough information for a meal recommendation.';
+  }
  }catch(error){
-  if(form.isConnected&&$('modal').open&&error.name!=='AbortError'){statusLine.textContent='';throw error}
- }finally{restaurantSearchPending=false;if(form.isConnected)submit.disabled=false}
+  if(form.isConnected&&$('modal').open)statusLine.textContent=error.message;
+ }finally{
+  draft.pending=false;
+  buttons.forEach(button=>button.disabled=false);
+ }
 }
 
-function renderNutrition(){const dates=state.meals[selectedDate],planned=N.dayMacros(state,selectedDate),eaten=N.dayMacros(state,selectedDate,true),n=N.targetsForDate(state,selectedDate);return `<div class="intro row between wrap"><div><div class="eyebrow">Fuel the work</div><h1>Train. Eat. Recover.</h1><p class="muted">${h(n.dayType)} · ${h(n.nextDayType)} · meals matched to your plan.</p></div><div class="row wrap">${button('Recipes · '+N.ORIGINAL_RECIPES.length,'nutrition-tab','data-tab="recipes"','small')}${button('Restaurant meals','restaurant-meals','','small')}${button('Nutrition options','nutrition-setup','','small')}${dateControl()}</div></div>${!state.nutrition.setupCompleted?`<div class="callout row between wrap"><span>Start with your current goal, diet and food choices.</span>${button('Set up nutrition','nutrition-setup','','primary small')}</div>`:''}<div class="macroGrid">${[['calories','Calories','kcal'],['protein','Protein','g'],['carbs','Carbs','g'],['fat','Fat','g']].map(([key,label,unit])=>`<div class="macro"><div class="label">${label}</div><p><strong>${Math.round(eaten[key])}</strong> <small>/ ${n[key]} ${unit}</small></p><div class="progressBar"><i style="width:${Math.min(100,eaten[key]/(+n[key]||1)*100)}%"></i></div><small>${Math.round(planned[key])} ${unit} planned</small></div>`).join('')}</div><div class="pillNav">${[['meals','Today’s Meals'],['schedule','Meal Schedule'],['recipes','Recipes'],['pantry','Pantry'],['shopping','Shopping list'],['targets','Targets & preferences']].map(([id,title])=>`<button data-action="nutrition-tab" data-tab="${id}" class="${nutritionTab===id?'active':''}">${title}</button>`).join('')}</div>${nutritionTab==='meals'?`<div class="columns"><div class="card"><div class="row between"><h2>Your meals</h2><div class="row">${button('Shopping','nutrition-tab','data-tab="shopping"','small')}${button('Import recipes','recipe-upload','','small')+button('+ Meal','add-meal','','small')}</div></div>${(dates?.items||[]).filter(m=>!m.deleted).map((m,i)=>{const r=m.recipeSnapshot||state.recipes.find(r=>r.id===m.recipeId),macros=r?N.recipeMacros(r,+m.servings||1):null;return `<div class="mealRow"><div class="mealIcon">${m.eaten?'✓':'◷'}</div><div><div class="eyebrow">${h(m.slot)} ${h(m.time||'')}</div><h3>${h(r?.name||'Recipe unavailable')}</h3><div class="sub">${macros?`${Math.round(macros.calories)} kcal · ${Math.round(macros.protein)}g protein · ${m.servings} personal servings`:''}</div><div class="tiny">Cooking ${m.householdServings||m.servings} servings for the household</div></div><div class="row wrap">${button('Cook','cook',`data-id="${h(m.id)}"`,'small')}${button(m.eaten?'Eaten ✓':'Mark eaten','eaten',`data-id="${h(m.id)}"`,'small '+(m.eaten?'ghost':'primary'))}${button('Edit','edit-meal',`data-id="${h(m.id)}"`,'small ghost')}${button('×','remove-meal',`data-id="${h(m.id)}" aria-label="Remove meal"`,'small ghost')}</div></div>`}).join('')||'<div class="empty">Your day is ready for a meal plan.</div>'}</div><aside class="stack"><div class="card tint"><div class="eyebrow">A week of good fuel</div><h3 style="margin-top:12px">Build your meal plan.</h3><p class="sub">Choose recipes that fit your diet and exclusions, then balance portions against your targets. Existing and eaten meals are protected.</p>${button('Generate 7 days','meal-generator','','primary')}</div><div class="card"><h3>Use what you have.</h3><p class="sub">Pantry stock is allocated by meal date and expiry. Shopping quantities cover the household; macro totals track your personal portions.</p>${button('Review pantry','nutrition-tab','data-tab="pantry"','small')}</div><div class="card"><h3>Recipe estimates</h3><p class="sub">Built-in macros are approximate. Match your food labels and raw or cooked weighing method when editing recipes.</p></div></aside></div>`:nutritionTab==='schedule'?renderMealSchedule():nutritionTab==='recipes'?renderRecipes():nutritionTab==='pantry'?renderPantry()+leftoversHtml():nutritionTab==='shopping'?renderShopping():renderTargets()}`}
+function finderMenuRequest(form, restaurant, fromNearby=false) {
+ if(!restaurant)throw Error('Enter a restaurant name first.');
+ const location=form.elements.location.value.trim();
+ const market=fromNearby||!(/^[a-z .'-]+,\s*[a-z]{2}$/i.test(location))?'Pittsburgh, PA':location.slice(0,100);
+ return searchRestaurantMeals(form,{action:'menu',restaurant,location:market||'Pittsburgh, PA',
+  verifiedOnly:form.elements.verifiedOnly.checked});
+}
+
+function finderNearbyRequest(form, center=null) {
+ return searchRestaurantMeals(form,{action:'nearby',location:center?'':form.elements.location.value.trim(),
+  radius:+form.elements.radius.value,type:form.elements.type.value,...(center?{center}:{})});
+}
+
+async function finderAction(button) {
+ const form=button.closest('form'),draft=finderDrafts.get(form);
+ requireWorkspaceContext(draft?.context);
+ const action=button.dataset.action;
+ if(action==='finder-gps'){
+  if(!navigator.geolocation)throw Error('Location is unavailable. Enter a city or ZIP code instead.');
+  button.disabled=true;
+  try {
+   const {coords}=await new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,
+    ()=>reject(Error('Location access failed. Enter a city or ZIP code instead.')),{timeout:10000,maximumAge:60000}));
+   if(form.isConnected&&$('modal').open)await finderNearbyRequest(form,{latitude:coords.latitude,longitude:coords.longitude});
+  }finally{button.disabled=false}
+  return;
+ }
+ if(action==='finder-place'){
+  const place=draft.places[+button.dataset.index];
+  if(place?.verifiedMenu)return finderMenuRequest(form,'Chick-fil-A',true);
+  if(place){
+   $('restaurantSearchStatus').textContent='Enter the restaurant name and choose Search by name to research its menu.';
+   form.elements.restaurant.focus();
+  }
+  return;
+ }
+ const card=button.closest('.finderOrder'),order=draft.orders[+card.dataset.index];
+ if(!order)return;
+ if(action==='finder-customize'){
+  const items=[...card.querySelectorAll('select')].filter(select=>select.value!=='').map(select=>draft.menu[+select.value]);
+  if(items.some(item=>!item)||new Set(items.map(item=>item.identity)).size!==items.length)throw Error('Choose only one serving of each menu item.');
+  draft.custom=items;
+  finderOrders(form);
+  return;
+ }
+ const slot=form.elements.slot.value,date=form.dataset.date;
+ if(!finderSlots.includes(slot))throw Error('Choose a meal slot.');
+ const snapshot=restaurantMealSnapshot(order,draft.restaurant);
+ const signature=JSON.stringify([date,slot,snapshot.restaurantOrder]);
+ if(draft.logged.has(signature))throw Error('This order is already saved in this meal slot.');
+ const before=C.clone(state);
+ const meal=C.touch({id:C.uid(),recipeId:'restaurant-order',recipeSnapshot:snapshot,slot,servings:1,
+  householdServings:1,eaten:button.dataset.eaten==='true',doneSteps:[]});
+ store.snapshot();
+ try{
+  state.meals[date]??={id:date,date,items:[]};
+  state.meals[date].items.push(meal);
+  state.meals[date].updatedAt=C.now();
+  save({render:true});
+ }catch(error){state=before;throw error}
+ draft.logged.add(signature);
+ finderOrders(form);
+ notify(meal.eaten?'Restaurant meal logged. Remaining macros updated.':'Restaurant meal planned.');
+}
+
+function renderNutrition(){const dates=state.meals[selectedDate],planned=N.dayMacros(state,selectedDate),eaten=N.dayMacros(state,selectedDate,true),n=N.targetsForDate(state,selectedDate);return `<div class="intro row between wrap"><div><div class="eyebrow">Fuel the work</div><h1>Train. Eat. Recover.</h1><p class="muted">${h(n.dayType)} · ${h(n.nextDayType)} · meals matched to your plan.</p></div><div class="row wrap">${button('Recipes · '+N.ORIGINAL_RECIPES.length,'nutrition-tab','data-tab="recipes"','small')}${button('Restaurant meals','restaurant-meals','','small')}${button('Nutrition options','nutrition-setup','','small')}${dateControl()}</div></div>${!state.nutrition.setupCompleted?`<div class="callout row between wrap"><span>Start with your current goal, diet and food choices.</span>${button('Set up nutrition','nutrition-setup','','primary small')}</div>`:''}<div class="macroGrid">${[['calories','Calories','kcal'],['protein','Protein','g'],['carbs','Carbs','g'],['fat','Fat','g']].map(([key,label,unit])=>`<div class="macro"><div class="label">${label}</div><p><strong>${Math.round(eaten[key])}</strong> <small>/ ${n[key]} ${unit}</small></p><div class="progressBar"><i style="width:${Math.min(100,eaten[key]/(+n[key]||1)*100)}%"></i></div><small>${Math.round(planned[key])} ${unit} planned</small></div>`).join('')}</div><div class="pillNav">${[['meals','Today’s Meals'],['schedule','Meal Schedule'],['recipes','Recipes'],['pantry','Pantry'],['shopping','Shopping list'],['targets','Targets & preferences']].map(([id,title])=>`<button data-action="nutrition-tab" data-tab="${id}" class="${nutritionTab===id?'active':''}">${title}</button>`).join('')}</div>${nutritionTab==='meals'?`<div class="columns"><div class="card"><div class="row between"><h2>Your meals</h2><div class="row">${button('Shopping','nutrition-tab','data-tab="shopping"','small')}${button('Import recipes','recipe-upload','','small')+button('+ Meal','add-meal','','small')}</div></div>${(dates?.items||[]).filter(m=>!m.deleted).map((m,i)=>{const r=m.recipeSnapshot||state.recipes.find(r=>r.id===m.recipeId),macros=r?N.recipeMacros(r,+m.servings||1):null;return `<div class="mealRow"><div class="mealIcon">${m.eaten?'✓':'◷'}</div><div><div class="eyebrow">${h(m.slot)} ${h(m.time||'')}</div><h3>${h(r?.name||'Recipe unavailable')}</h3><div class="sub">${macros?`${Math.round(macros.calories)} kcal · ${Math.round(macros.protein)}g protein · ${m.servings} personal servings`:''}</div><div class="tiny">${r?.restaurantOrder?(r.restaurantOrder.items.some(item=>item.evidence==='estimate')?'Restaurant order · includes AI estimates':'Restaurant order'):`Cooking ${m.householdServings||m.servings} servings for the household`}</div></div><div class="row wrap">${r?.restaurantOrder?'':button('Cook','cook',`data-id="${h(m.id)}"`,'small')}${button(m.eaten?'Eaten ✓':'Mark eaten','eaten',`data-id="${h(m.id)}"`,'small '+(m.eaten?'ghost':'primary'))}${r?.restaurantOrder?button('Order details','finder-log-details',`data-id="${h(m.id)}"`,'small ghost'):button('Edit','edit-meal',`data-id="${h(m.id)}"`,'small ghost')}${button('×','remove-meal',`data-id="${h(m.id)}" aria-label="Remove meal"`,'small ghost')}</div></div>`}).join('')||'<div class="empty">Your day is ready for a meal plan.</div>'}</div><aside class="stack"><div class="card tint"><div class="eyebrow">A week of good fuel</div><h3 style="margin-top:12px">Build your meal plan.</h3><p class="sub">Choose recipes that fit your diet and exclusions, then balance portions against your targets. Existing and eaten meals are protected.</p>${button('Generate 7 days','meal-generator','','primary')}</div><div class="card"><h3>Use what you have.</h3><p class="sub">Pantry stock is allocated by meal date and expiry. Shopping quantities cover the household; macro totals track your personal portions.</p>${button('Review pantry','nutrition-tab','data-tab="pantry"','small')}</div><div class="card"><h3>Recipe estimates</h3><p class="sub">Built-in macros are approximate. Match your food labels and raw or cooked weighing method when editing recipes.</p></div></aside></div>`:nutritionTab==='schedule'?renderMealSchedule():nutritionTab==='recipes'?renderRecipes():nutritionTab==='pantry'?renderPantry()+leftoversHtml():nutritionTab==='shopping'?renderShopping():renderTargets()}`}
 function renderRecipes(){const active=state.recipes.filter(r=>!r.deleted),matched=active.filter(r=>{const m=N.recipeMacros(r),minutes=(r.prepMinutes??Infinity)+(r.cookMinutes??Infinity);return (!recipeFilter.q||[r.name,...r.ingredients.map(i=>i.name)].join(' ').toLowerCase().includes(recipeFilter.q.toLowerCase()))&&(recipeFilter.slot==='All'||(r.slots||[]).includes(recipeFilter.slot))&&(recipeFilter.fit!=='compatible'||N.allowedRecipe(r,state.nutrition))&&(recipeFilter.fit!=='protein'||m.protein>=25)&&(recipeFilter.fit!=='higher-carb'||m.carbs>=50)&&(recipeFilter.fit!=='lower-carb'||m.carbs<30)&&(recipeFilter.time==='any'||minutes<=+recipeFilter.time)&&(!recipeFilter.batch||r.servings>=3)});return `<div class="row between wrap"><div><h2>Your recipes</h2><p class="sub">${active.length} saved recipes · ${matched.length} match your filters</p></div><div class="row wrap">${button('Upload recipes','recipe-upload','','small')}${button('Export recipes','recipes-export','','small')}${button('+ Create recipe','recipe','','primary')}</div></div><div class="filterRow recipeFilters"><input id="recipeSearch" aria-label="Search recipes or ingredients" placeholder="Search a meal, flavor or ingredient…" value="${h(recipeFilter.q)}"><select id="recipeSlot" aria-label="Filter recipes by meal">${['All','Breakfast','Lunch','Dinner','Snack'].map(v=>option(v,v==='All'?'All meals':v,recipeFilter.slot)).join('')}</select><select id="recipeFit" aria-label="Filter recipes by nutrition">${[['all','All recipes'],['compatible','Fits my diet & exclusions'],['protein','25g+ protein / serving'],['higher-carb','50g+ carbs / serving'],['lower-carb','Under 30g carbs / serving']].map(([v,l])=>option(v,l,recipeFilter.fit)).join('')}</select><select id="recipeTime" aria-label="Filter recipes by total time">${[['any','Any prep/cook time'],['20','20 minutes or less'],['30','30 minutes or less'],['45','45 minutes or less']].map(([v,l])=>option(v,l,recipeFilter.time)).join('')}</select><label class="sub"><input id="recipeBatch" type="checkbox" ${recipeFilter.batch?'checked':''}> Batch recipes · 3+ servings</label></div><p class="sub">AI-authored originals include full instructions and approximate macros; they are not kitchen tested. Meal generation scales portions to your training/recovery targets. Existing meals stay saved.</p><div class="grid">${matched.slice(0,recipeLimit).map(r=>{const m=N.recipeMacros(r),allowed=N.allowedRecipe(r,state.nutrition);return `<div class="card"><div class="row between wrap"><div class="label">${h((r.slots||[]).join(' · ')||'Any meal')}</div><span class="tag ${allowed?'gray':'amber'}">${allowed?'Fits your options':'Excluded from planner'}</span></div><h3 style="margin-top:10px">${h(r.name)}</h3><div class="sub">${Math.round(m.calories)} kcal · P ${Math.round(m.protein)} · C ${Math.round(m.carbs)} · F ${Math.round(m.fat)} / serving</div><p class="tiny">${r.ingredients.length} ingredients · ${r.servings||1} recipe yield${r.prepMinutes!==undefined?` · ${r.prepMinutes} min prep · ${r.cookMinutes||0} min cook`:''}</p><p class="tiny">${h(r.aiGenerated||r.collection?'AI-authored original · not kitchen tested':r.source||'Your saved recipe')}</p>${r.allergenReviewRequired?'<p class="warningText">Custom ingredients: review allergens before automatic planning with exclusions.</p>':''}<div class="row wrap">${button('View recipe','recipe-view',`data-id="${h(r.id)}"`,'small')}${button('Plan this meal','plan-recipe',`data-id="${h(r.id)}"`,'small')}${button('Edit','recipe',`data-id="${h(r.id)}"`,'small ghost')}${button('Archive','archive-recipe',`data-id="${h(r.id)}"`,'small ghost')}</div></div>`}).join('')||'<div class="card empty">No matching recipes. Try another filter or upload a collection.</div>'}</div>${matched.length>recipeLimit?`<div class="sectionTitle">${button('Show more recipes','more-recipes','','small')}<span class="sub">${recipeLimit} of ${matched.length} shown</span></div>`:''}`}
 function renderMealSchedule(){return `<div class="row between wrap"><h2>Your next 7 days of meals</h2>${button('Generate meal schedule','meal-generator','','primary')}</div><div class="grid">${Array.from({length:7},(_,i)=>{const date=C.addDays(selectedDate,i),targets=N.targetsForDate(state,date),macros=N.dayMacros(state,date),meals=state.meals[date]?.items.filter(m=>!m.deleted)||[];return `<div class="card"><div class="row between"><b>${h(C.dateOf(date).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'}))}</b><span class="tag ${targets.dayType==='Training day'?'blue':'gray'}">${targets.dayType}</span></div><p class="sub">${Math.round(macros.calories)} / ${targets.calories} kcal · P ${Math.round(macros.protein)} / ${targets.protein}g</p>${meals.map(m=>`<p class="sub">${h(m.time||m.slot)} · ${h(m.recipeSnapshot?.name||state.recipes.find(r=>r.id===m.recipeId)?.name)}</p>`).join('')||'<p class="sub">No meals planned.</p>'}${button('Open meals','meal-date',`data-date="${date}"`,'small')}</div>`}).join('')}</div>`}
 function leftoversHtml(){return `<div class="sectionTitle"><h2>Prepared leftovers</h2>${button('Use leftovers','use-leftover','','small')}</div><div class="card">${(state.leftovers||[]).filter(l=>!l.deleted).map(l=>`<div class="listItem"><div><b>${h(l.name)}</b><div class="sub">${number(N.leftoversAvailable(state,l))} servings available · use by ${h(l.expiry)}${l.expiry<selectedDate?' · expired':''}</div></div>${button('Remove','remove-leftover',`data-id="${h(l.id)}"`,'small ghost')}</div>`).join('')||'<p class="sub">Save cooked servings from a meal’s recipe, then schedule them within their use-by date.</p>'}</div><p class="sub">Next 3 days: ${N.shoppingList(state,selectedDate,3).items.length} ingredients to buy · Next 5 days: ${N.shoppingList(state,selectedDate,5).items.length} ingredients to buy. Review expiry dates before relying on leftovers.</p>`}
@@ -731,6 +929,13 @@ async function action(b){if(b.dataset.action?.startsWith('beta-'))return betaEnt
  case'timer-sound':{const p=restOptions();saveRestPreferences(localStorage,store.scope,{...p,sound:!p.sound});if(p.sound){restAudio.silence();workoutVoice?.cancel()}else if(!await restAudio.arm())notify('Sound is unavailable in this browser. The visible timer still works.');updateTimer();for(const el of document.querySelectorAll('[data-action="timer-sound"]')){el.textContent=!p.sound?'Mute sound':'Unmute sound';el.setAttribute('aria-pressed',String(p.sound))}break}
  case'more-library':libraryLimit+=36;draw();break;
  case'restaurant-meals':restaurantSearchDialog();break;
+ case'finder-log-details':{
+  const receipt=state.meals[selectedDate]?.items.find(item=>item.id===b.dataset.id&&!item.deleted)?.recipeSnapshot?.restaurantOrder;
+  if(receipt)openModal(`<h2>${h(receipt.restaurant)}</h2><ul class="restaurantOrderItems">${receipt.items.map(item=>
+    `<li><b>${h(item.name)}</b> · ${h(item.serving)} · ${h(finderEvidence(item))}<div class="sub">${item.calories} kcal · ${item.protein} g protein · ${item.carbs} g carbs · ${item.fat} g fat</div></li>`).join('')}</ul>`);
+  break;
+ }
+ case'finder-gps':case'finder-place':case'finder-log':case'finder-customize':await finderAction(b);break;
  case'nutrition-tab':nutritionTab=b.dataset.tab;view='nutrition';draw();break;
  case'meal-generator':{const result=N.previewMealPlan(state,{start:selectedDate,days:7});pendingMeals=result;openModal(`<h2>Your 7-day meal plan</h2><p class="sub">Existing meals are preserved. Targets: ${state.nutrition.calories} kcal · ${state.nutrition.protein}g protein.</p>${Object.values(result.meals).map(d=>`<div class="listItem"><div><b>${d.date}</b><div class="sub">${d.items.map(m=>`${h(m.recipeSnapshot.name)} (${m.servings})`).join('<br>')}</div></div>`).join('')}${result.warnings.length?`<div class="callout">${result.warnings.map(h).join('<br>')}</div>`:''}<div class="modalButtons">${button('Save meal plan','apply-meals',Object.keys(result.meals).length?'':'disabled','primary')}</div>`);break}
  case'apply-meals':{if(!pendingMeals||!$('modal').open||!Object.keys(pendingMeals.meals).length)break;const meals=N.applyMealPlan(state,pendingMeals),before=C.clone(state);store.snapshot();try{state.meals=meals;save({render:true})}catch(error){state=before;throw error}pendingMeals=null;closeModal();view='nutrition';draw();notify('Meal plan saved.');break}
@@ -799,12 +1004,18 @@ async function action(b){if(b.dataset.action?.startsWith('beta-'))return betaEnt
 document.addEventListener('click',event=>{const b=event.target.closest('[data-action]');if(!b||b.disabled)return;event.preventDefault();Promise.resolve(action(b)).catch(fail)});
 document.addEventListener('input',event=>{if(restTimer?.blocking)return;if(needsBetaAdmission()&&!hasBetaWorkspace())return;const el=event.target;if(el.isConnected===false)return;if(el.closest?.('#gymForm'))cancelGymSearch({draftChanged:true});if(el.closest?.('#gymForm'))refreshGymEvidence();if(el.dataset.set&&['w','r','rir','band'].includes(el.dataset.set.split(':')[2])){try{const [i,j,key]=el.dataset.set.split(':'),value=key==='band'?el.value.slice(0,160):el.value===''?'':+el.value;if(key==='band'||value===''||Number.isFinite(value)&&value>=0&&(key!=='rir'||value<=10)){const log=editable();log.exercises[+i].sets[+j][key]=value;log.updatedAt=C.now();save()}}catch(e){fail(e)}}if(el.id==='recipeSearch'){recipeFilter.q=el.value;recipeLimit=24;clearTimeout(recipeFilter.timer);recipeFilter.timer=setTimeout(()=>{const start=el.selectionStart;draw();$('recipeSearch').focus();$('recipeSearch').setSelectionRange(start,start)},200)}if(el.id==='pickerSearch')renderPicker(el.value);if(el.id==='librarySearch'){libraryFilter.q=el.value;clearTimeout(libraryFilter.timer);libraryFilter.timer=setTimeout(()=>{const start=el.selectionStart;draw();$('librarySearch').focus();$('librarySearch').setSelectionRange(start,start)},250)}});
 document.addEventListener('change',event=>{if(restTimer?.blocking)return;if(needsBetaAdmission()&&!hasBetaWorkspace())return;try{const el=event.target;if(el.isConnected===false)return;if(el.closest?.('#gymForm'))cancelGymSearch({draftChanged:true});if(el.closest?.('#gymForm'))refreshGymEvidence();if(el.dataset?.preparationPhase){showSessionPreparation(el.dataset.preparationPhase,el.checked===true);return}if(el.name==='start'&&el.closest?.('#generatorForm')){refreshProgramStart();return}if(el.closest?.('#supersetForm')&&['first','second'].includes(el.name)){refreshSupersetAdvice();return}if(el.dataset?.progressKey){const context=el.dataset.progressContext;if(progressFilters[context]){progressFilters[context][el.dataset.progressKey]=el.value;if(el.dataset.progressKey==='exercise'){delete progressFilters[context].gym;delete progressFilters[context].format;delete progressFilters[context].metric}progressSelected[context]=null;refreshProgress(context);$(el.id)?.focus()}return}if(['recipeSlot','recipeFit','recipeTime','recipeBatch'].includes(el.id)){recipeFilter[({recipeSlot:'slot',recipeFit:'fit',recipeTime:'time',recipeBatch:'batch'})[el.id]]=el.id==='recipeBatch'?el.checked:el.value;recipeLimit=24;draw()}if(el.name==='trainingStyle'&&el.closest?.('#generatorForm')){const f=$('generatorForm'),preset=trainingStyle(el.value);f.elements.sets.value=preset.sets;f.elements.range.value=preset.range;f.elements.restSeconds.value=60;$('trainingStyleSummary').innerHTML=`<b>${h(focusSummary(preset))}</b><p>${h(preset.cue)}</p>`}if(el.name==='equipment'&&el.closest?.('#gymForm'))delete $('gymForm').dataset.confirmedAt;if(el.id==='selectedDate'){selectedDate=el.value;programOffset=0;draw()}if(el.id==='pickerCategory'){renderPicker($('pickerSearch').value);return}if(['libraryGroup','libraryGym','libraryEquipment','libraryCategory'].includes(el.id)){libraryFilter[el.id==='libraryGroup'?'group':el.id==='libraryGym'?'gym':el.id==='libraryCategory'?'category':'equipment']=el.value;libraryLimit=36;draw()}if(el.closest?.('#dayForm')&&['workoutChoice','date','gymId','adjust','runMinutes','saunaMinutes'].includes(el.name))refreshSessionEditPreview({resetConditioning:el.name==='workoutChoice'});if(el.id==='shoppingHorizon'){state.nutrition=C.touch({...state.nutrition,horizon:+el.value});save({render:true})}if(el.dataset.set){const [i,j,key]=el.dataset.set.split(':'),log=editable(),set=log.exercises[+i].sets[+j],before=key==='done'?C.clone(log):null;if(key==='done'){const exercise=log.exercises[+i];if(el.checked&&manualExercise(exercise)){if(bandExercise(exercise)&&!String(set.band||'').trim())throw Error('Record the band brand, level and setup before checking this set.');if(set.w===''||set.w==null)set.w=0}if(el.checked&&(set.w===''||set.r===''||+set.w<0||+set.r<=0||!Number.isFinite(+set.w)||!Number.isFinite(+set.r)))throw Error('Enter a valid load (0 for bodyweight) and reps before checking a set.');Object.assign(set,T.completionCheck(set,el.checked,log.date))}else if(key==='role')set.role=el.value;else if(key==='band')set.band=el.value.slice(0,160);else{const v=el.value===''?'':+el.value;if(v!==''&&(!Number.isFinite(v)||v<0||key==='rir'&&v>10))throw Error('Enter a valid non-negative number; RIR is 0–10.');set[key]=v}log.updatedAt=C.now();try{save()}catch(error){if(before)Object.assign(log,before);throw error}if(key==='done'){const rest=restAfterCompletion(before,log,+i,+j);if(rest&&(isCompletionRest(rest)||restOptions().auto)){restReturnFocus=`[data-set="${i}:${j}:done"]`;startRestTimer(rest)}draw();observeWorkoutVoice(before,log)}else refreshLoadGuidance(+i)}if(el.dataset.daycheck){const log=editable();if(log[el.dataset.daycheck])log[el.dataset.daycheck].done=el.checked;log.updatedAt=C.now();save()}if(el.dataset.shop){state.shoppingChecks[el.dataset.shop]=C.touch({id:el.dataset.shop,checked:el.checked});save()}if(el.dataset.cookIngredient){const [id,index]=el.dataset.cookIngredient.split(':'),m=state.meals[selectedDate].items.find(m=>m.id===id);m.doneIngredients=m.doneIngredients||[];m.doneIngredients=el.checked?[...new Set([...m.doneIngredients,+index])]:m.doneIngredients.filter(x=>x!==+index);state.meals[selectedDate].updatedAt=C.now();save()}if(el.dataset.cookStep){const [id,index]=el.dataset.cookStep.split(':'),m=state.meals[selectedDate].items.find(m=>m.id===id);m.doneSteps=m.doneSteps||[];if(el.checked)m.doneSteps.push(+index);else m.doneSteps=m.doneSteps.filter(x=>x!==+index);m.doneSteps=[...new Set(m.doneSteps)];state.meals[selectedDate].updatedAt=C.now();save()}}catch(e){if(event.target.type==='checkbox')event.target.checked=false;fail(e)}});
-document.addEventListener('submit',event=>{event.preventDefault();const form=event.target;Promise.resolve(submitForm(form)).catch(fail)});
-async function submitForm(form){if(restTimer?.blocking)return;requireCurrentForm(form);if(form.id==='betaEntryForm')return betaEntryAction(betaRecovery?'password':betaVerifiedUser===cloud.session?.user?.id&&betaVerifiedUser?'retry':'signin');if(needsBetaAdmission()&&!hasBetaWorkspace())return;if(testCloudPreview&&['cloudForm','reminderForm'].includes(form.id))throw Error('The test connection is fixed; scheduled push remains disabled.');if(localPreview&&['cloudForm','reminderForm'].includes(form.id))throw Error('Cloud and scheduled push are disabled in this private preview.');const data=new FormData(form),v=Object.fromEntries(data),id=form.dataset.id;if(form.id==='recipePasteForm'){if(v.recipeJson.length>R.MAX_PACK_BYTES)throw Error('Recipe collection exceeds 5 MB.');pendingRecipeImport={...R.previewRecipePack(JSON.parse(v.recipeJson),state.recipes),scope:store.scope,context:workspaceContext()};recipeImportPreview();return}
+document.addEventListener('input',event=>{
+ const form=event.target.closest?.('#restaurantMealForm');
+ if(!form)return;
+ if(['restaurant','verifiedOnly'].includes(event.target.name))finderPlaces(form);
+ if(event.target.name==='mealsLeft')finderOrders(form);
+});
+document.addEventListener('submit',event=>{event.preventDefault();const form=event.target;Promise.resolve(submitForm(form,event.submitter)).catch(fail)});
+async function submitForm(form,submitter){if(restTimer?.blocking)return;requireCurrentForm(form);if(form.id==='betaEntryForm')return betaEntryAction(betaRecovery?'password':betaVerifiedUser===cloud.session?.user?.id&&betaVerifiedUser?'retry':'signin');if(needsBetaAdmission()&&!hasBetaWorkspace())return;if(testCloudPreview&&['cloudForm','reminderForm'].includes(form.id))throw Error('The test connection is fixed; scheduled push remains disabled.');if(localPreview&&['cloudForm','reminderForm'].includes(form.id))throw Error('Cloud and scheduled push are disabled in this private preview.');const data=new FormData(form),v=Object.fromEntries(data),id=form.dataset.id;if(form.id==='recipePasteForm'){if(v.recipeJson.length>R.MAX_PACK_BYTES)throw Error('Recipe collection exceeds 5 MB.');pendingRecipeImport={...R.previewRecipePack(JSON.parse(v.recipeJson),state.recipes),scope:store.scope,context:workspaceContext()};recipeImportPreview();return}
  if(form.id==='recipeImportForm'){if(pendingRecipeImport?.context)requireWorkspaceContext(pendingRecipeImport.context);if(!pendingRecipeImport||pendingRecipeImport.scope!==store.scope)throw Error('Your account changed. Upload the collection again.');const result=R.mergeRecipePack(state,pendingRecipeImport,{reviewedAllergens:data.has('reviewedAllergens')});if(!result.added)throw Error('No new recipes to add.');store.snapshot();const before=state;state=result.state;try{save()}catch(e){state=before;throw e}pendingRecipeImport=null;closeModal();view='nutrition';nutritionTab='recipes';recipeLimit=24;draw();notify(result.added+' recipes added. Existing recipes and meals preserved.');return}
  if(form.id==='smartPlanForm'){const result=buildPersonalizedProgram(W.programGenerationState(state),{...v,restWeekdays:data.getAll('restWeekdays').map(Number),excludePullups:data.has('excludePullups')});pendingProgram={...result,context:workspaceContext(),inputSignature:programInputsSignature(),invalid:result.days.some(day=>day.kind==='strength'&&(day.exercises.length<6||day.exercises.length>9))};openModal(personalizedProgramPreview(result,{startStatus:programStartStatus(result.start),daySummary:workoutPairingSummary,gymName:day=>state.gyms.find(gym=>gym.id===day.gymId)?.name||'Unassigned'}));return}
  if(form.id==='generatorForm'){const [lo,hi]=C.rangeOf(v.range);if(!/^\d{1,2}(-\d{1,2})?$/.test(v.range)||lo>hi)throw Error('Use an ordered rep range, such as 8-10.');const focus=v.trainingStyle||state.training.trainingStyle||'hypertrophy',preset=trainingStyle(focus),restSeconds=+(v.restSeconds||state.training.restSeconds||preset.rest);if(+v.sets<preset.setMin||+v.sets>preset.setMax||lo<preset.repMin||hi>preset.repMax||!Number.isFinite(restSeconds)||(restSeconds!==60&&(restSeconds<preset.restMin||restSeconds>preset.restMax)))throw Error('For '+preset.label+', use '+focusSummary(preset)+'. Change focus to apply its starting values.');const rest=data.getAll('restWeekdays').map(Number);if(+v.frequency>7-rest.length)throw Error('Training frequency exceeds the available weekdays after rest days.');if(!WORKOUT_FORMATS.some(([key])=>key===(v.supersetMode||'off')))throw Error('Choose a valid workout format.');const training=C.touch({...state.training,mode:'automatic',frequency:+v.frequency,experience:v.experience,split:v.split,supersetMode:v.supersetMode||'off',trainingStyle:focus,restSeconds,runningQuality:data.has('runningQuality'),defaultGym:v.defaultGym,sets:+v.sets,range:v.range,...variationSettings(v,state.training),runEvery:+v.runEvery,saunaMinutes:+v.saunaMinutes,restWeekdays:rest,excludePullups:data.has('excludePullups'),startDate:v.start});const generated=C.generateProgram({...W.programGenerationState(state),training},{start:v.start,days:+v.days});const incomplete=generated.days.filter(d=>d.kind==='strength'&&d.exercises.length<6);pendingProgram={...generated,training,start:v.start,invalid:incomplete.length>0};openModal(`<div class="eyebrow">Review before saving</div><h2>Your ${v.days}-day training block</h2><div class="callout">${programStartStatus(v.start)}</div><p class="sub">${training.variationMode==='progression'?'Progression first · 0 avoid-repeat days · review every '+training.variationReviewWeeks+' weeks. Benchmark lifts stay stable; reviews do not force every exercise to change.':'Variety mode · avoid repeats for '+training.minRepeatDays+' days.'}</p><p class="sub">${generated.days.filter(d=>d.kind==='strength').length} strength days · ${generated.days.filter(d=>d.run).length} runs · existing logs protected</p>${generated.days.slice(0,42).map(d=>`<div class="listItem"><div><b>${d.date} · ${h(d.title)}</b><div class="sub">${h(state.gyms.find(g=>g.id===d.gymId)?.name)} · ${d.exercises.length}${d.plannedExerciseCount&&d.exercises.length<d.plannedExerciseCount?'/'+d.plannedExerciseCount:''} exercises${S.supersetGroups(d).length?' · '+S.supersetGroups(d).length+' supersets':''} · ${workoutPairingSummary(d)}</div></div></div>`).join('')}${generated.days.length>42?`<p class="sub">Showing the first 42 preview days. Saving includes all ${generated.days.length} days, through ${generated.days.at(-1).date}. The calendar continues after that.</p>`:''}${generated.warnings.length?`<details class="collapsible"><summary>${generated.warnings.length} planning notes</summary><p class="sub">${generated.warnings.slice(0,120).map(h).join('<br>')}${generated.warnings.length>120?'<br>Additional notes appear on each workout.':''}</p></details>`:''}<div class="modalButtons">${incomplete.length?`<p class="error">${incomplete.length} lifting sessions have fewer than 6 equipment-compatible exercises. Review gym inventory or exclusions and generate again before saving.</p>`:''}${button('Export backup','export','','small ghost')}${button(v.start===C.iso()&&!W.programDayProtection(state,v.start)?'Save program + update today':'Save this program','apply-program',incomplete.length?'disabled':'','primary')}</div>`);return}
- if(form.id==='restaurantMealForm'){await searchRestaurantMeals(form,v);return}
+ if(form.id==='restaurantMealForm'){await (submitter?.value==='menu'?finderMenuRequest(form,v.restaurant.trim()):finderNearbyRequest(form));return}
  if(form.id==='routineForm'){const log=current();const exercises=C.clone(log.exercises).map(e=>({...e,id:C.uid(),sets:e.sets.map(s=>({...T.withoutCompletionTiming(s),id:C.uid(),w:'',r:'',rir:'',done:false}))}));state.routines.push(C.touch({id:C.uid(),name:v.name.trim(),exercises}));closeModal();save({render:true});notify('Routine saved. Use Custom block in Program to repeat it.');return}
  if(form.id==='customBlockForm'){const routines=state.routines.filter(r=>!r.deleted&&+v['routine-'+r.id]>0).sort((a,b)=>+v['routine-'+a.id]- +v['routine-'+b.id]);if(!routines.length)throw Error('Choose at least one routine with an order above 0.');if(+v.frequency>7-state.training.restWeekdays.length)throw Error('Reduce training days or change the rest weekdays.');const supersetMode=v.supersetMode||state.training.supersetMode||'off';if(!WORKOUT_FORMATS.some(([key])=>key===supersetMode))throw Error('Choose a valid workout format.');const training=C.touch({...state.training,mode:'custom',startDate:v.start,frequency:+v.frequency,supersetMode,routineOrder:routines.map(r=>r.id)});const result=C.generateProgram({...W.programGenerationState(state),training},{start:v.start,days:+v.days});let n=0;result.warnings=[];for(const d of result.days){if(d.kind!=='strength')continue;const routine=routines[n++%routines.length];d.title=routine.name;d.exercises=C.clone(routine.exercises).map(e=>({...e,id:C.uid(),sets:e.sets.map(s=>({...T.withoutCompletionTiming(s),id:C.uid(),w:'',r:'',rir:'',...(Object.hasOwn(s,'band')?{band:''}:{}),done:false}))}));d.notes=[];for(const e of d.exercises){const cat=C.exerciseFor(e.exerciseId)||state.customExercises.find(x=>x.id===e.exerciseId);const missing=C.missingEquipment(cat,gymFor(d));if(missing.length)d.notes.push(e.name+': equipment to check at '+gymFor(d).name+': '+missing.join(', '))}Object.assign(d,C.applyWorkoutFormat(d,training,supersetMeta,+training.restSeconds||60));result.warnings.push(...d.notes)}pendingProgram={...result,training,start:v.start};openModal(`<h2>Review your custom block</h2>${result.days.map(d=>`<div class="listItem"><div><b>${d.date} · ${h(d.title)}</b><div class="sub">${h(gymFor(d)?.name)} · ${d.exercises.length} exercises</div><div class="sub">${workoutPairingSummary(d)}</div></div></div>`).join('')}${result.warnings.length?`<div class="callout">${result.warnings.map(h).join('<br>')}</div>`:''}<div class="modalButtons">${button('Save custom block','apply-program','','primary')}</div>`);return}
  if(form.id==='supersetForm'){saveSupersetDay(S.pairExercises(current(),v.first,v.second,+v.restSeconds));closeModal();notify('Superset saved. Rest 60 seconds between sets and 3 minutes after finishing the whole pair.');return}
