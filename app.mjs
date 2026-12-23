@@ -640,8 +640,8 @@ function restaurantSearchDialog() {
    <div class="finderFields">
     ${field('Location','location','Pittsburgh, PA','text','maxlength="160" placeholder="City, ZIP code or street address"')}
     ${select('Search radius','radius',[[1,'1 mile'],[3,'3 miles'],[5,'5 miles'],[10,'10 miles'],[15,'15 miles']],5)}
-    ${select('Restaurant type','type',[['restaurant','All restaurants'],['fast_food_restaurant','Fast food'],['american_restaurant','American'],['mexican_restaurant','Mexican'],['asian_restaurant','Asian'],['mediterranean_restaurant','Mediterranean'],['vegetarian_restaurant','Vegetarian']],'restaurant')}
-    ${field('Restaurant name (optional)','restaurant','','text','maxlength="100" placeholder="e.g. Chick-fil-A"')}
+    ${select('Restaurant type (browse only)','type',[['restaurant','All restaurants'],['fast_food_restaurant','Fast food'],['american_restaurant','American'],['mexican_restaurant','Mexican'],['asian_restaurant','Asian'],['mediterranean_restaurant','Mediterranean'],['vegetarian_restaurant','Vegetarian']],'restaurant')}
+    ${field('Restaurant name (optional)','restaurant','','text','maxlength="100" placeholder="e.g. Panda Express"')}
     ${select('Meals left today','mealsLeft',[[1,'1 meal'],[2,'2 meals'],[3,'3 meals'],[4,'4 meals']],1)}
     ${select('Log to','slot',finderSlots.map(slot=>[slot,slot]),'Lunch')}
    </div>
@@ -650,7 +650,7 @@ function restaurantSearchDialog() {
    <div class="row wrap finderActions">
     <button value="nearby" class="btn primary" ${disabled}>Find nearby</button>
     <button type="button" class="btn" data-action="finder-gps" ${disabled}>Use my location</button>
-    <button value="menu" class="btn" ${disabled}>Search by name</button>
+    <button value="menu" class="btn" ${disabled}>Search menu by name</button>
    </div>
    <p id="restaurantSearchStatus" class="sub" role="status"></p><div id="finderPlaces"></div>
    <div id="restaurantMealResults"></div>
@@ -661,13 +661,16 @@ function restaurantSearchDialog() {
 }
 
 function finderPlaces(form) {
- const draft=finderDrafts.get(form),filter=form.elements.restaurant.value.trim().toLowerCase();
+ const draft=finderDrafts.get(form);
  const verified=form.elements.verifiedOnly.checked;
- const matches=draft.places.filter(place=>(!verified||place.verifiedMenu)&&(!filter||place.name.toLowerCase().includes(filter)));
+ const matches=draft.places.filter(place=>!verified||place.verifiedMenu);
+ const heading=draft.searchedName?'Nearby matches for '+draft.searchedName:'Nearby restaurants';
+ const empty=verified&&draft.places.length?'Turn off Verified menus only to see the nearby matches.':
+  'No matching restaurants within this radius. Try a larger radius, another location, or Search menu by name.';
  $('finderPlaces').innerHTML=!draft.nearby ? '' : `<div class="finderPlaces">
-  <h3>Nearby restaurants</h3>${matches.map(place=>`<button type="button" class="finderPlace" data-action="finder-place" data-index="${draft.places.indexOf(place)}">
+  <h3>${h(heading)}</h3>${matches.map(place=>`<button type="button" class="finderPlace" data-action="finder-place" data-index="${draft.places.indexOf(place)}">
   <span><b>${h(place.name)}</b><br><small>${h(place.address)}${place.verifiedMenu?' · Verified menu':''}</small></span><span>${h(place.miles)} mi</span></button>`).join('') ||
-  '<p class="sub">No nearby restaurants match these filters. Try a larger radius or a different restaurant name.</p>'}
+  `<p class="sub">${h(empty)}</p>`}
   <p class="finderAttribution">Google Maps</p></div>`;
 }
 
@@ -679,6 +682,15 @@ async function searchRestaurantMeals(form, request) {
  const statusLine=$('restaurantSearchStatus');
  const buttons=[...form.querySelectorAll('button[value], [data-action="finder-gps"]')];
  draft.pending=true;
+ draft.menu=[];
+ draft.custom=null;
+ draft.orders=[];
+ $('restaurantMealResults').innerHTML='';
+ if(request.action==='nearby'){
+  draft.places=[];
+  draft.nearby=false;
+  finderPlaces(form);
+ }
  buttons.forEach(button=>button.disabled=true);
  statusLine.textContent=request.action==='nearby'?'Finding restaurants nearby…':'Checking the menu and building orders…';
  try {
@@ -690,8 +702,9 @@ async function searchRestaurantMeals(form, request) {
   if(request.action==='nearby'){
    draft.places=Array.isArray(result?.places)?result.places:[];
    draft.nearby=true;
+   draft.searchedName=request.name;
    finderPlaces(form);
-   statusLine.textContent='Choose a restaurant to find a meal.';
+   statusLine.textContent=draft.places.length?'Choose a restaurant to find a meal.':'';
   }else{
    draft.menu=sourcedMenuItems(result?.items);
    draft.custom=null;
@@ -718,7 +731,8 @@ function finderMenuRequest(form, restaurant, fromNearby=false) {
 
 function finderNearbyRequest(form, center=null) {
  return searchRestaurantMeals(form,{action:'nearby',location:center?'':form.elements.location.value.trim(),
-  radius:+form.elements.radius.value,type:form.elements.type.value,...(center?{center}:{})});
+  radius:+form.elements.radius.value,type:form.elements.type.value,name:form.elements.restaurant.value.trim(),
+  menuList:2,...(center?{center}:{})});
 }
 
 async function finderAction(button) {
@@ -737,9 +751,10 @@ async function finderAction(button) {
  }
  if(action==='finder-place'){
   const place=draft.places[+button.dataset.index];
-  if(place?.verifiedMenu)return finderMenuRequest(form,'Chick-fil-A',true);
+  if(place?.verifiedRestaurant)return finderMenuRequest(form,place.verifiedRestaurant,true);
+  if(place&&draft.searchedName)return finderMenuRequest(form,draft.searchedName,true);
   if(place){
-   $('restaurantSearchStatus').textContent='Enter the restaurant name and choose Search by name to research its menu.';
+   $('restaurantSearchStatus').textContent='Enter the restaurant name and choose Search menu by name.';
    form.elements.restaurant.focus();
   }
   return;
@@ -1007,7 +1022,7 @@ document.addEventListener('change',event=>{if(restTimer?.blocking)return;if(need
 document.addEventListener('input',event=>{
  const form=event.target.closest?.('#restaurantMealForm');
  if(!form)return;
- if(['restaurant','verifiedOnly'].includes(event.target.name))finderPlaces(form);
+ if(event.target.name==='verifiedOnly')finderPlaces(form);
  if(event.target.name==='mealsLeft')finderOrders(form);
 });
 document.addEventListener('submit',event=>{event.preventDefault();const form=event.target;Promise.resolve(submitForm(form,event.submitter)).catch(fail)});
