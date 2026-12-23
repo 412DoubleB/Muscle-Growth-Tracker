@@ -117,7 +117,9 @@ function avoidsRestrictions(order, prefs) {
   return order.items.every(item => {
     if (allergens.length && (!item.allergyInfo || allergens.some(value => item.allergens.includes(value)))) return false;
     if (excluded.length && (!item.ingredients.length || excluded.some(value => item.ingredients.some(ingredient => ingredient.includes(value))))) return false;
-    return !diet || diet === 'any' || item.diets.includes(diet);
+    if (diet === 'vegan') return item.diets.includes('vegan');
+    if (diet === 'vegetarian') return item.diets.some(label=>label==='vegan'||label==='vegetarian');
+    return true;
   });
 }
 
@@ -125,7 +127,9 @@ export function scoreRestaurantBuild(order, context) {
   const remaining = Object.fromEntries(MEAL_MACROS.map(name => [
     name, Number.isFinite(order.totals[name]) ? Math.round((context.remaining[name] - order.totals[name]) * 10) / 10 : null,
   ]));
-  if (!order.complete || !avoidsRestrictions(order, context.preferences)) return {...order, remaining, score: null, labels: []};
+  if (!order.complete) return {...order, remaining, score:null, labels:[], rationale:['Some serving or nutrition values are unavailable.']};
+  if (!avoidsRestrictions(order, context.preferences)) return {...order, remaining, score:null, labels:[],
+    rationale:['Menu evidence does not confirm a match for the selected dietary restrictions or exclusions.']};
   const {budget} = context;
   const {compatibility} = restaurantOrder([order.totals], budget, context.workout, context.focus);
   const timing = context.timing;
@@ -134,7 +138,11 @@ export function scoreRestaurantBuild(order, context) {
   const proteinFit = budget.protein >= 15 && order.totals.protein >= budget.protein * .75;
   const carbFit = budget.carbs >= 20 && order.totals.carbs >= budget.carbs * (load ? .75 : .5);
   const seen = (context.recentOrders || []).filter(name => key(name).includes(key(order.main.name))).length;
-  const adjustment = (timing === 'post' && proteinFit ? 4 : 0) + (timing === 'pre' && carbFit ? 4 : 0) - Math.min(6, seen * 2);
+  const diet = key(context.preferences?.diet);
+  const preferenceBoost = diet==='high protein'&&proteinFit?3:
+    diet==='lower carb'&&order.totals.carbs<=budget.carbs*.75?3:
+    diet==='mediterranean'&&order.main.diets.includes('mediterranean')?3:0;
+  const adjustment = preferenceBoost + (timing === 'post' && proteinFit ? 4 : 0) + (timing === 'pre' && carbFit ? 4 : 0) - Math.min(6, seen * 2);
   const score = Math.min(100, Math.max(0, compatibility + adjustment));
   const labels = [
     ...(order.totals.protein >= 25 ? ['High Protein'] : []),

@@ -76,3 +76,11 @@ test('complete menu build logs through the current diary and saved orders sync a
  assert.equal(merged.restaurantOrders[0].id,'usual');
  assert.doesNotThrow(()=>validateState(merged));
 });
+
+test('a High protein preference guides scoring without requiring a restaurant diet label',()=>{
+ const menu=catalog(),order=restaurantBuild(menu.items[0],{'0':'1','1':'1'});
+ const regular=scoreRestaurantBuild(order,context);
+ const highProtein=scoreRestaurantBuild(order,{...context,preferences:{diet:'High protein'}});
+ assert.equal(highProtein.score,Math.min(100,regular.score+3));
+ assert.equal(scoreRestaurantBuild(order,{...context,preferences:{diet:'Vegan'}}).score,null);
+});
