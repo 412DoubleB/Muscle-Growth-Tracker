@@ -536,7 +536,8 @@ const finderMessages = {
  NEARBY_PROVIDER_FAILED:'Google Maps could not finish the search. Check the API setup or search by restaurant name.',
  NEARBY_LIMIT:'Wait five seconds between nearby searches.',
  RESTAURANT_OWNER_REQUIRED:'The Pittsburgh pilot is enabled for the owner account.',
- RESTAURANT_LIMIT:'Wait one minute between AI menu searches. The pilot allows five per day.',
+ RESTAURANT_LIMIT:'Wait one minute between AI menu searches.',
+ RESTAURANT_UNAVAILABLE:'Live restaurant search is temporarily unavailable. Verified menus are still available.',
  RESTAURANT_DISABLED:'Live menu research is unavailable.',
  RESTAURANT_PROVIDER_LIMIT:'The menu provider is rate-limiting live lookups. Try again later or choose a restaurant with a Verified menu.',
  RESTAURANT_PROVIDER_QUOTA:'Live menu research has reached its provider quota. Verified menus are still available.',
@@ -882,6 +883,12 @@ async function searchRestaurantMeals(form, request) {
   if(!form.isConnected||!$('modal').open)return;
   requireWorkspaceContext(draft.context);
   if(!response.ok){
+   if(result?.error==='RESTAURANT_BUDGET_LIMIT'){
+    const reset=Number.isFinite(result.resetAt)? 'on '+new Date(result.resetAt).toLocaleDateString([],{
+     month:'short',day:'numeric',timeZone:'UTC',
+    })+' (UTC)':'at the start of next month';
+    throw Error(`MENEI reached its $10 monthly restaurant search budget. Live search resumes ${reset}. Verified menus are still available.`);
+   }
    if(result?.error==='NEARBY_DAILY_LIMIT'){
     const reset=Number.isFinite(result.resetAt)?new Date(result.resetAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):'the daily reset';
     throw Error(`Daily nearby search limit reached. Try after ${reset} or use Search menu by name.`);

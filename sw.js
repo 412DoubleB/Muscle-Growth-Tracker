@@ -1,3 +1,4 @@
+// Monthly restaurant search budget build 20261227.1
 // Restaurant menu assistant option explanations build 20261223.9
 // 8.2.0 equipment exercise additions build 20261208.1; refresh shell bytes on installation.
 const CACHE='mgt-private-beta-8.2.0';
